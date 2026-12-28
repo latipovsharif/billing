@@ -32,3 +32,37 @@ func TestTrialExpiryMovesToPastDue(t *testing.T) {
 		t.Fatalf("status = %s, want past_due", got.Status)
 	}
 }
+
+// A shop that was late once, paid and is late again must get the full grace
+// period again: only the latest past_due counts, not the first one.
+func TestGraceExpiryCountsFromTheLatestPastDue(t *testing.T) {
+	ctx, tx := testdb.TxOrSkip(t)
+	_, _, subID := seedPastDueSub(t, ctx, tx)
+	pastDue := func(daysAgo int) {
+		t.Helper()
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO subscription_status_history (subscription_id, from_status, to_status, reason, actor, created_at)
+			 VALUES ($1, 'active', 'past_due', 'period_end', 'system', $2)`, subID, time.Now().AddDate(0, 0, -daysAgo)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(want subscriptions.Status, when string) {
+		t.Helper()
+		if err := NewRunner(3, nil).GraceExpiry(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := subscriptions.NewRepo().Get(ctx, tx, subID); got.Status != want {
+			t.Fatalf("%s: status = %s, want %s", when, got.Status, want)
+		}
+	}
+
+	pastDue(60)
+	pastDue(1)
+	expect(subscriptions.PastDue, "late again since yesterday")
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE subscription_status_history SET created_at = created_at - interval '4 days' WHERE subscription_id=$1`, subID); err != nil {
+		t.Fatal(err)
+	}
+	expect(subscriptions.Suspended, "grace period over")
+}
