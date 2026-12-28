@@ -89,13 +89,14 @@ func (r *Runner) TrialExpiry(ctx context.Context, db base.PGXDB) error {
 	return nil
 }
 
-// GraceExpiry: past_due longer than graceDays -> suspended.
+// GraceExpiry: past_due longer than graceDays -> suspended. The period counts from
+// the latest move to past_due: history also keeps earlier ones that were paid.
 func (r *Runner) GraceExpiry(ctx context.Context, db base.PGXDB) error {
 	cutoff := time.Now().AddDate(0, 0, -r.graceDays)
 	cs, err := r.claimSubs(ctx, db,
-		`s.status='past_due' AND s.id IN (
-		   SELECT subscription_id FROM subscription_status_history
-		   WHERE to_status='past_due' AND created_at <= $1)`, cutoff)
+		`s.status='past_due' AND (
+		   SELECT max(h.created_at) FROM subscription_status_history h
+		   WHERE h.subscription_id=s.id AND h.to_status='past_due') <= $1`, cutoff)
 	if err != nil {
 		return err
 	}
